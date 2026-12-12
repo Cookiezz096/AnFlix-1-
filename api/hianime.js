@@ -39,35 +39,31 @@ function sendResponse(res, statusCode, body, contentType = 'application/json') {
 }
 
 export default async function handler(req, res) {
-  const { endpoint, params } = getRequestParts(req);
-  if (!endpoint) {
-    return sendResponse(res, 400, JSON.stringify({ error: 'Missing HiAnime endpoint.' }));
-  }
-  if (!/^(search|episodes\/[A-Za-z0-9._:-]+|servers\/[A-Za-z0-9._:-]+)$/.test(endpoint)) {
-    return sendResponse(res, 400, JSON.stringify({ error: 'Unsupported HiAnime endpoint.' }));
+  const baseUrl = process.env.HIANIME_API_URL;
+  if (!baseUrl) {
+    return res.status(500).json({ error: 'HIANIME_API_URL is not configured' });
   }
 
-  const base = getApiBase();
-  const targetUrl = new URL(`${base.toString().replace(/\/$/, '')}/${endpoint.replace(/^\/+/, '')}`);
-  params.forEach((value, key) => targetUrl.searchParams.set(key, value));
+  const { path, ...queryParams } = req.query;
+  const endpoint = Array.isArray(path) ? path.join('/') : path || '';
+  const url = new URL(`${baseUrl}/${endpoint}`);
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
+  Object.entries(queryParams).forEach(([key, value]) => {
+    if (value !== undefined) url.searchParams.append(key, String(value));
+  });
+
   try {
-    const upstream = await fetch(targetUrl, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
+    const response = await fetch(url.toString(), {
+      headers: {
+        'Accept': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      }
     });
-    const body = await upstream.text();
-    res.setHeader?.('Cache-Control', 's-maxage=30, stale-while-revalidate=60');
-    return sendResponse(res, upstream.status, body, upstream.headers.get('content-type') || 'application/json');
+
+    const data = await response.json();
+    return res.status(response.status).json(data);
   } catch (error) {
-    const timedOut = error?.name === 'AbortError';
-    return sendResponse(res, timedOut ? 504 : 502, JSON.stringify({
-      error: timedOut ? 'HiAnime API request timed out.' : 'Failed to reach the HiAnime API.',
-      detail: error?.message || 'Unknown upstream error',
-    }));
-  } finally {
-    clearTimeout(timeout);
+    return res.status(502).json({ error: 'Failed to reach HiAnime API', details: error.message });
   }
 }
+
